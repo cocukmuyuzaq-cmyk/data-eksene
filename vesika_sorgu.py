@@ -47,7 +47,17 @@ def _tablo_bul(page):
 def sorgula_ve_kaydet(tc: str, pw):
     browser = pw.chromium.launch(
         headless=True,
-        args=["--no-sandbox", "--disable-dev-shm-usage"]
+        args=[
+            "--no-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-gpu",
+            "--single-process",
+            "--no-zygote",
+            "--disable-setuid-sandbox",
+            "--disable-accelerated-2d-canvas",
+            "--disable-software-rasterizer",
+            "--js-flags=--max-old-space-size=128",
+        ]
     )
     context = browser.new_context(
         user_agent="Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Mobile Safari/537.36",
@@ -58,7 +68,7 @@ def sorgula_ve_kaydet(tc: str, pw):
     page = context.new_page()
 
     try:
-        page.goto(SORGU_URL, wait_until="networkidle", timeout=60000)
+        page.goto(SORGU_URL, wait_until="domcontentloaded", timeout=45000)
         if "challenge" in page.url.lower() or "Just a moment" in page.title():
             raise RuntimeError("Cloudflare bloğu. Cookie'ler süresi dolmuş.")
 
