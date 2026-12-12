@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Vesika Sorgu</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #0a0c10; color: #e5e7eb; padding: 40px; }
+  input, button { padding: 10px; font-size: 16px; border-radius: 8px; border: 1px solid #333; background: #111; color: #fff; }
+  button { background: #2563eb; cursor: pointer; margin-left: 8px; }
+  img { margin-top: 20px; max-width: 220px; border-radius: 12px; }
+  pre { background: #111; padding: 16px; border-radius: 12px; overflow: auto; margin-top: 20px; }
+</style>
+</head>
+<body>
+  <h2>Vesika Sorgu</h2>
+  <input id="tc" maxlength="11" placeholder="11 haneli TC">
+  <button onclick="go()">Sorgula</button>
+  <div id="out"></div>
+<script>
+async function go() {
+  const tc = document.getElementById('tc').value.trim();
+  const out = document.getElementById('out');
+  out.innerHTML = 'yükleniyor...';
+  try {
+    const r = await fetch('/api/sorgu?tc=' + tc);
+    const d = await r.json();
+    if (d.ok) {
+      out.innerHTML = (d.vesika ? `<img src="${d.vesika}">` : '') + '<pre>' + JSON.stringify(d.kayitlar, null, 2) + '</pre>';
+    } else {
+      out.textContent = d.err || 'hata';
+    }
+  } catch (e) {
+    out.textContent = 'bağlantı hatası: ' + e.message;
+  }
+}
+</script>
+</body>
+</html>
