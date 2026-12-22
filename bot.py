@@ -28,9 +28,8 @@ sorgu_lock = asyncio.Lock()
 _pw = None
 _browser = None
 _context = None
-_tabs = {} # Açık sekmeleri tutar (slug: page)
+_tabs = {}
 
-# Menü Elemanları (URL'ler eklendi)
 MENU_ITEMS = [
     ("Lise Vesika Sorgu", "lisevesikasorgu", "Vesika ve öğrenci bilgisi"),
     ("Seri No Sorgu", "serinosorgu", "Seri no sorgulama"),
@@ -58,7 +57,7 @@ async def _hazirla():
     if _browser is not None and _browser.is_connected():
         return
 
-    print("DEBUG: Tarayıcı başlatılıyor (ilk sefer)...")
+    print("DEBUG: Tarayıcı başlatılıyor...")
     _pw = await async_playwright().start()
     _browser = await _pw.chromium.launch(
         headless=HEADLESS,
@@ -66,21 +65,17 @@ async def _hazirla():
     )
     _context = await _browser.new_context(locale="tr-TR", viewport={"width": 1280, "height": 900})
 
-    # Login için ilk sekme
     login_page = await _context.new_page()
     await login_page.goto(BASE_URL, wait_until="domcontentloaded", timeout=30000)
     await _login_yap(login_page)
     await login_page.close()
 
-    # Sorgu sekmelerini açık bırak
     print("DEBUG: Sorgu sekmeleri açılıyor...")
     for slug in ["lisevesikasorgu", "serinosorgu", "gunceladressorgu", "plakasorgu"]:
         p = await _context.new_page()
         await p.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=30000)
         _tabs[slug] = p
-        print(f"DEBUG: Sekme hazır: {slug}")
-
-    print("DEBUG: Tüm sekmeler hazır ve açık.")
+    print("DEBUG: Tüm sekmeler hazır.")
 
 
 async def _sayfa_al(slug):
@@ -88,7 +83,6 @@ async def _sayfa_al(slug):
         await _hazirla()
 
     if slug not in _tabs or _tabs[slug].is_closed():
-        print(f"DEBUG: {slug} sekmesi kapalı, yeni açılıyor...")
         p = await _context.new_page()
         await p.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=30000)
         _tabs[slug] = p
@@ -96,7 +90,6 @@ async def _sayfa_al(slug):
 
 
 async def _login_yap(page):
-    print("DEBUG: Login kontrol ediliyor...")
     try:
         email_inp = page.locator('input[name="email"], input[type="email"], input[name="username"], input[placeholder*="mail"]').first
         if await email_inp.count() == 0:
@@ -117,23 +110,12 @@ async def _login_yap(page):
             pass
         await asyncio.sleep(1)
         return True
-    except Exception as e:
-        print(f"DEBUG: Login hatası: {e}")
-        return False
-
-
-async def _ip_bul(page):
-    try:
-        return await page.evaluate("""async () => {
-            try { const r = await fetch('https://api.ipify.org?format=json'); const j = await r.json(); return j.ip; } catch (e) { return null; }
-        }""")
     except:
-        return None
+        return False
 
 
 async def _hizli_sorgu(tc, slug):
     page = await _sayfa_al(slug)
-    print(f"DEBUG: Sorgu başladı -> {slug} | TC={tc}")
 
     inp = page.locator('input[name="txttc"], #tc').first
     await inp.wait_for(state="visible", timeout=5000)
@@ -167,39 +149,35 @@ async def _hizli_sorgu(tc, slug):
             vesika = src
             break
             
-    ip = await _ip_bul(page)
-    return kayitlar, vesika, ip
+    return kayitlar, vesika
 
 
-# --- PREMIUM EMBED OLUŞTURUCU ---
-def create_premium_embed(tc, kayitlar, vesika, ip, author_name, slug_label):
-    # Renk paleti (Modern mor/mavi)
+# --- MÜKEMMEL EMBED OLUŞTURUCU ---
+def create_premium_embed(tc, kayitlar, vesika, author_name, slug_label):
     embed = discord.Embed(
-        title=f"🔍 {slug_label} Sonucu",
-        description=f"> **Sorgulanan Değer:** `{tc}`",
-        color=0x8b5cf6, # VIP Mor tonu
+        title="✨ Vesika Hub Sorgu Sonucu",
+        description=f"> **Sorgulanan:** `{tc}`",
+        color=0x9b59b6, # VIP Mor
         timestamp=discord.utils.utcnow()
     )
     
     if kayitlar:
-        # Eğer vesika sorgusuysa (11+ sütun) özel alanlar
         if slug_label == "Lise Vesika Sorgu" and len(kayitlar[0]) >= 11:
             vals = kayitlar[0]
-            embed.add_field(name="👤 Ad Soyad", value=f"```{vals[1]}```", inline=True)
-            embed.add_field(name="⚧ Cinsiyet", value=f"```{vals[2]}```", inline=True)
-            embed.add_field(name="📅 Doğum Tarihi", value=f"```{vals[3]}```", inline=True)
-            embed.add_field(name="📍 Doğum Yeri", value=f"```{vals[4]}```", inline=True)
-            embed.add_field(name="👩 Anne Adı", value=f"```{vals[5]}```", inline=True)
-            embed.add_field(name="👨 Baba Adı", value=f"```{vals[6]}```", inline=True)
-            embed.add_field(name="🏫 Okul", value=f"```{vals[7]}```", inline=False)
-            embed.add_field(name="🏷️ Sınıf / No", value=f"```{vals[8]} / {vals[9]}```", inline=True)
-            embed.add_field(name="🏆 Başarı Puanı", value=f"```{vals[10]}```", inline=True)
-            embed.add_field(name="📊 OBP", value=f"```{vals[11] if len(vals)>11 else '-'}```", inline=True)
+            embed.add_field(name="👤 Ad Soyad", value=f"**{vals[1] or '-'}**", inline=True)
+            embed.add_field(name="⚧ Cinsiyet", value=f"`{vals[2] or '-'}`", inline=True)
+            embed.add_field(name="📅 Doğum Tarihi", value=f"`{vals[3] or '-'}`", inline=True)
+            embed.add_field(name="📍 Doğum Yeri", value=f"`{vals[4] or '-'}`", inline=True)
+            embed.add_field(name="👩 Anne Adı", value=f"`{vals[5] or '-'}`", inline=True)
+            embed.add_field(name="👨 Baba Adı", value=f"`{vals[6] or '-'}`", inline=True)
+            embed.add_field(name="🏫 Okul", value=f"`{vals[7] or '-'}`", inline=False)
+            embed.add_field(name="🏷️ Sınıf / No", value=f"`{vals[8] or '-'} / {vals[9] or '-'}`", inline=True)
+            embed.add_field(name="🏆 Başarı Puanı", value=f"`{vals[10] or '-'}`", inline=True)
+            embed.add_field(name="📊 OBP", value=f"`{vals[11] if len(vals)>11 else '-'}`", inline=True)
         else:
-            # Diğer sorgular için genel tablo görünümü
             icerik = ""
-            for i, vals in enumerate(kayitlar[:8]): # İlk 8 satır
-                satir = " | ".join([v for v in vals if v][:4]) # İlk 4 dolu sütun
+            for i, vals in enumerate(kayitlar[:8]):
+                satir = " | ".join([v for v in vals if v][:4])
                 if satir:
                     icerik += f"`{i+1}.` {satir}\n"
             if icerik:
@@ -209,11 +187,11 @@ def create_premium_embed(tc, kayitlar, vesika, ip, author_name, slug_label):
     if vesika:
         header, b64 = vesika.split(",", 1)
         files.append(discord.File(io.BytesIO(base64.b64decode(b64)), filename=f"{tc}.jpg"))
+        # Yüksek kaliteli resim gösterimi
         embed.set_image(url=f"attachment://{tc}.jpg")
 
-    # Footer & Author
     embed.set_author(name=f"Sorgulayan: {author_name}", icon_url="https://cdn.discordapp.com/embed/avatars/0.png")
-    embed.set_footer(text=f"🌐 IP: {ip or 'Gizli'} • Panelabi VIP", icon_url="https://panelabi-52345.top/assets/img/favicon.png")
+    embed.set_footer(text="Vesika Hub • En Hızlı Sorgu", icon_url="https://panelabi-52345.top/assets/img/favicon.png")
 
     return embed, files
 
@@ -229,7 +207,7 @@ class MenuSelect(discord.ui.Select):
 
         slug = self.values[0]
         label = next((l for l, s, d in MENU_ITEMS if s == slug), slug)
-        await interaction.response.send_message(f"🔢 **{label}** için TC / değer girin:", ephemeral=True)
+        await interaction.response.send_message(f"🔢 **{label}** için TC girin:", ephemeral=True)
 
         def check(m): return m.author.id == interaction.user.id and m.channel.id == interaction.channel.id
         try:
@@ -244,12 +222,12 @@ class MenuSelect(discord.ui.Select):
 
         async with sorgu_lock:
             try:
-                kayitlar, vesika, ip = await _hizli_sorgu(tc, slug)
+                kayitlar, vesika = await _hizli_sorgu(tc, slug)
 
                 if not kayitlar and not vesika:
                     return await bekleme.edit(content=f"ℹ️ `{tc}` için kayıt bulunamadı.")
 
-                embed, files = create_premium_embed(tc, kayitlar, vesika, ip, str(interaction.user), label)
+                embed, files = create_premium_embed(tc, kayitlar, vesika, str(interaction.user), label)
                 await bekleme.delete()
                 
                 if files:
@@ -278,11 +256,11 @@ async def sorgula_cmd(ctx, tc: str = None):
     async with sorgu_lock:
         bekleme = await ctx.send(f"⏳ `{tc}` sorgulanıyor...")
         try:
-            kayitlar, vesika, ip = await _hizli_sorgu(tc, "lisevesikasorgu")
+            kayitlar, vesika = await _hizli_sorgu(tc, "lisevesikasorgu")
             if not kayitlar and not vesika:
                 return await bekleme.edit(content=f"ℹ️ `{tc}` için kayıt bulunamadı.")
 
-            embed, files = create_premium_embed(tc, kayitlar, vesika, ip, str(ctx.author), "Lise Vesika Sorgu")
+            embed, files = create_premium_embed(tc, kayitlar, vesika, str(ctx.author), "Lise Vesika Sorgu")
             await bekleme.delete()
             
             if files:
@@ -299,9 +277,9 @@ async def menu_cmd(ctx):
     member = ctx.author if isinstance(ctx.author, discord.Member) else ctx.guild.get_member(ctx.author.id)
     if not _has_role(member): return await ctx.send("❌ Yetkiniz yok.")
     embed = discord.Embed(
-        title="📊 VIP Sorgulama Menüsü",
-        description="Aşağıdaki menüden bir sorgulama türü seçin. Sistem arka planda sekmeleri açık tuttuğu için çok hızlıdır.",
-        color=0x8b5cf6
+        title="🌌 Vesika Hub Menüsü",
+        description="Aşağıdaki menüden bir sorgulama türü seçin.",
+        color=0x9b59b6
     )
     await ctx.send(embed=embed, view=MenuView())
 
