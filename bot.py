@@ -9,7 +9,7 @@ from discord.ext import commands
 from playwright.async_api import async_playwright
 
 TOKEN = os.getenv("TOKEN")
-YETKILI_ROL_ID = 1581564306204397749
+YETKILI_ROL_ID = 1584999684269932707
 BASE_URL = "https://panelabi-52345.top"
 
 PANEL_EMAIL = "bright-wolf298@lumenbay.info"
