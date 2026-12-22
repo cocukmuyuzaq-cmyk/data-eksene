@@ -1,15 +1,32 @@
-FROM mcr.microsoft.com/playwright/python:v1.66.0-jammy
+FROM python:3.11-slim
 
 WORKDIR /app
+
+RUN apt-get update && apt-get install -y \
+    wget \
+    ca-certificates \
+    fonts-liberation \
+    libasound2 \
+    libatk-bridge2.0-0 \
+    libatk1.0-0 \
+    libcups2 \
+    libdbus-1-3 \
+    libdrm2 \
+    libgbm1 \
+    libgtk-3-0 \
+    libnspr4 \
+    libnss3 \
+    libxcomposite1 \
+    libxdamage1 \
+    libxrandr2 \
+    xdg-utils \
+    --no-install-recommends && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+RUN python -m playwright install chromium
+
 COPY . .
 
-ENV PORT=8000
-ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-
-EXPOSE 8000
-
-CMD ["python", "app.py"]
+CMD ["python", "bot.py"]
