@@ -26,7 +26,6 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 
 sorgu_lock = asyncio.Lock()
 
-# GLOBAL TARAYICI & SEKMELER (HIZ İÇİN)
 _pw = None
 _browser = None
 _context = None
@@ -81,18 +80,38 @@ async def _hazirla():
 
 
 async def _sayfa_al(slug):
+    global _context
     if _browser is None or not _browser.is_connected():
         await _hazirla()
 
+    # Eğer sekme kapanmışsa veya sayfa bozulmuşsa yeniden aç
     if slug not in _tabs or _tabs[slug].is_closed():
         p = await _context.new_page()
         await p.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=30000)
         _tabs[slug] = p
-    return _tabs[slug]
+    
+    page = _tabs[slug]
+    
+    # URL kontrolü: Eğer login/index.php'ye düşmüşse tekrar panele git
+    if slug not in (page.url or ""):
+        print(f"DEBUG: Sekme yanlış URL'de ({page.url}), düzeltiliyor -> {slug}")
+        try:
+            await page.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=20000)
+            await _login_yap(page)
+            if slug not in (page.url or ""):
+                await page.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=20000)
+        except Exception as e:
+            print(f"DEBUG: Sekme düzeltme hatası: {e}")
+
+    return page
 
 
 async def _login_yap(page):
     try:
+        # Zaten login miyiz kontrolü (sidebar/logout linki veya profil)
+        if await page.locator('a[href*="logout"], a[href*="profile"], #sidebar').count() > 0:
+            return True
+
         email_inp = page.locator('input[name="email"], input[type="email"], input[name="username"], input[placeholder*="mail"]').first
         if await email_inp.count() == 0:
             return False
@@ -112,15 +131,27 @@ async def _login_yap(page):
             pass
         await asyncio.sleep(1)
         return True
-    except:
+    except Exception as e:
+        print(f"DEBUG: Login hatası: {e}")
         return False
 
 
 async def _hizli_sorgu(tc, slug):
     page = await _sayfa_al(slug)
 
+    # Eğer input görünmüyorsa muhtemelen login sayfasındayız, tekrar dene
     inp = page.locator('input[name="txttc"], #tc').first
-    await inp.wait_for(state="visible", timeout=5000)
+    try:
+        await inp.wait_for(state="visible", timeout=5000)
+    except Exception:
+        print("DEBUG: Input bulunamadı, login yenileniyor ve tekrar deneniyor...")
+        await page.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=20000)
+        await _login_yap(page)
+        if slug not in (page.url or ""):
+            await page.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=20000)
+        inp = page.locator('input[name="txttc"], #tc').first
+        await inp.wait_for(state="visible", timeout=8000)
+
     await inp.fill(tc)
     await inp.dispatch_event("input")
     await inp.dispatch_event("change")
@@ -132,7 +163,7 @@ async def _hizli_sorgu(tc, slug):
         await inp.press("Enter")
 
     try:
-        await page.wait_for_selector("table tbody tr, img[src^='data:image']", timeout=8000)
+        await page.wait_for_selector("table tbody tr, img[src^='data:image']", timeout=10000)
     except:
         pass
 
@@ -159,7 +190,7 @@ def create_premium_embed(tc, kayitlar, vesika, author_name, slug_label):
     embed = discord.Embed(
         title="✨ Vesika Hub Sorgu Sonucu",
         description=f"> **Sorgulanan:** `{tc}`",
-        color=0x9b59b6, # VIP Mor
+        color=0x9b59b6,
         timestamp=discord.utils.utcnow()
     )
     
@@ -191,7 +222,6 @@ def create_premium_embed(tc, kayitlar, vesika, author_name, slug_label):
         files.append(discord.File(io.BytesIO(base64.b64decode(b64)), filename=f"{tc}.jpg"))
         embed.set_image(url=f"attachment://{tc}.jpg")
 
-    # Palyaço (author) kaldırıldı, yerine senin logon thumbnail ve footer'a eklendi
     embed.set_thumbnail(url=LOGO_URL)
     embed.set_footer(text="Vesika Hub • En Hızlı Sorgu", icon_url=LOGO_URL)
 
