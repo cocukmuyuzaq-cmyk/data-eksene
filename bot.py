@@ -80,16 +80,32 @@ async def _login_yap(page):
             await pw_inp.press("Enter")
             print("DEBUG: Login için Enter gönderildi")
 
+        # Yönlendirmenin tamamen bitmesini bekle
         try:
-            await page.wait_for_load_state("domcontentloaded", timeout=20000)
-        except Exception as e:
-            print(f"DEBUG: login sonrası load uyarı: {e}")
+            await page.wait_for_load_state("networkidle", timeout=20000)
+        except Exception:
+            try:
+                await page.wait_for_load_state("domcontentloaded", timeout=15000)
+            except Exception:
+                pass
         await asyncio.sleep(2)
         print(f"DEBUG: Login sonrası URL: {page.url}")
         return True
     except Exception as e:
         print(f"DEBUG: Login sırasında hata: {e}")
         return False
+
+
+async def _git(page, url):
+    """Güvenli goto: navigasyon çakışması olursa tekrar dener."""
+    for i in range(3):
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            return
+        except Exception as e:
+            print(f"DEBUG: goto deneme {i+1} hata: {e}")
+            await asyncio.sleep(1.5)
+    raise RuntimeError(f"Sayfaya gidilemedi: {url}")
 
 
 async def _tek_deneme(tc, page):
@@ -176,14 +192,15 @@ async def sorgula_pw(tc, deneme=2):
             viewport={"width": 1280, "height": 900},
         )
         page = await context.new_page()
-        await page.goto(PANEL_URL, wait_until="domcontentloaded", timeout=45000)
+        await _git(page, PANEL_URL)
         print(f"DEBUG: Aktif URL: {page.url}")
 
         await _login_yap(page)
 
+        # Login sonrası yönlendirme bitmiş olmalı, panele git
         if "lisevesikasorgu" not in (page.url or ""):
             print("DEBUG: Login sonrası panele gidiliyor")
-            await page.goto(PANEL_URL, wait_until="domcontentloaded", timeout=45000)
+            await _git(page, PANEL_URL)
 
         print(f"DEBUG: Sorgu öncesi URL: {page.url}")
 
