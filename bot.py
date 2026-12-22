@@ -24,26 +24,70 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 
 sorgu_lock = asyncio.Lock()
 
+# GLOBAL TARAYICI — bir kere açılır, açık kalır
+_pw = None
+_browser = None
+_context = None
+_page = None
+
 
 @bot.event
 async def on_ready():
     print(f"DEBUG: {bot.user} olarak Discord'a bağlandı! (ID: {bot.user.id})")
+    bot.loop.create_task(_hazirla())
 
 
 def _has_role(member):
     return member and any(r.id == YETKILI_ROL_ID for r in getattr(member, "roles", []))
 
 
+async def _hazirla():
+    """Tarayıcıyı bir kere açar, panele gider, login olur ve açık bırakır."""
+    global _pw, _browser, _context, _page
+    if _browser is not None and _browser.is_connected():
+        return
+    print("DEBUG: Tarayıcı hazırlanıyor...")
+    _pw = await async_playwright().start()
+    _browser = await _pw.chromium.launch(
+        headless=HEADLESS,
+        args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+    )
+    _context = await _browser.new_context(locale="tr-TR", viewport={"width": 1280, "height": 900})
+    _page = await _context.new_page()
+    await _git(_page, PANEL_URL)
+    await _login_yap(_page)
+    if "lisevesikasorgu" not in (_page.url or ""):
+        await _git(_page, PANEL_URL)
+    print(f"DEBUG: Tarayıcı hazır, açık kalan URL: {_page.url}")
+
+
+async def _page_al():
+    global _page
+    if _browser is None or not _browser.is_connected():
+        await _hazirla()
+    return _page
+
+
+async def _git(page, url):
+    for i in range(3):
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            return
+        except Exception as e:
+            print(f"DEBUG: goto deneme {i+1} hata: {e}")
+            await asyncio.sleep(1.5)
+    raise RuntimeError(f"Sayfaya gidilemedi: {url}")
+
+
 async def _ip_bul(page):
     try:
-        ip = await page.evaluate("""async () => {
+        return await page.evaluate("""async () => {
             try {
                 const r = await fetch('https://api.ipify.org?format=json');
                 const j = await r.json();
                 return j.ip;
             } catch (e) { return null; }
         }""")
-        return ip
     except Exception as e:
         print(f"DEBUG: IP alma hatası: {e}")
         return None
@@ -56,7 +100,7 @@ async def _login_yap(page):
             'input[name="email"], input[type="email"], input[name="username"], input[placeholder*="mail"], input[placeholder*="E-posta"]'
         ).first
         if await email_inp.count() == 0:
-            print("DEBUG: Login formu yok, zaten giriş yapılmış olabilir")
+            print("DEBUG: Login formu yok, zaten giriş yapılmış")
             return False
 
         await email_inp.wait_for(state="visible", timeout=10000)
@@ -78,9 +122,8 @@ async def _login_yap(page):
             print("DEBUG: Login butonuna tıklandı")
         else:
             await pw_inp.press("Enter")
-            print("DEBUG: Login için Enter gönderildi")
+            print("DEBUG: Enter gönderildi")
 
-        # Yönlendirmenin tamamen bitmesini bekle
         try:
             await page.wait_for_load_state("networkidle", timeout=20000)
         except Exception:
@@ -88,60 +131,39 @@ async def _login_yap(page):
                 await page.wait_for_load_state("domcontentloaded", timeout=15000)
             except Exception:
                 pass
-        await asyncio.sleep(2)
+        await asyncio.sleep(1.5)
         print(f"DEBUG: Login sonrası URL: {page.url}")
         return True
     except Exception as e:
-        print(f"DEBUG: Login sırasında hata: {e}")
+        print(f"DEBUG: Login hatası: {e}")
         return False
-
-
-async def _git(page, url):
-    """Güvenli goto: navigasyon çakışması olursa tekrar dener."""
-    for i in range(3):
-        try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            return
-        except Exception as e:
-            print(f"DEBUG: goto deneme {i+1} hata: {e}")
-            await asyncio.sleep(1.5)
-    raise RuntimeError(f"Sayfaya gidilemedi: {url}")
 
 
 async def _tek_deneme(tc, page):
     print(f"DEBUG: _tek_deneme -> tc={tc}")
     inp = page.locator('input[name="txttc"], #tc').first
-    await inp.wait_for(state="visible", timeout=15000)
+    await inp.wait_for(state="visible", timeout=8000)
     await inp.fill(tc)
     await inp.dispatch_event("input")
     await inp.dispatch_event("change")
-    print(f"DEBUG: TC yazıldı: {tc}")
 
     btn = page.locator("#submitSearchText")
     if await btn.count() > 0:
         await btn.first.click()
-        print("DEBUG: #submitSearchText tıklandı")
     else:
         btn2 = page.locator('button:has-text("Sorgula"), span:has-text("Sorgula")')
         if await btn2.count() > 0:
             await btn2.first.click()
-            print("DEBUG: Sorgula butonu tıklandı")
         else:
             await inp.press("Enter")
-            print("DEBUG: Enter gönderildi")
 
     try:
-        await page.wait_for_load_state("domcontentloaded", timeout=20000)
-    except Exception as e:
-        print(f"DEBUG: domcontentloaded uyarı: {e}")
-    try:
-        await page.wait_for_selector("table tbody tr, img[src^='data:image']", timeout=20000)
-    except Exception as e:
-        print(f"DEBUG: selector uyarı: {e}")
+        await page.wait_for_selector("table tbody tr, img[src^='data:image']", timeout=10000)
+    except Exception:
+        pass
 
     kayitlar = []
     rows = await page.query_selector_all("table tbody tr")
-    print(f"DEBUG: Satır sayısı: {len(rows)}")
     for tr in rows:
         cells = await tr.query_selector_all("td")
         if len(cells) >= 11:
@@ -166,65 +188,36 @@ async def _tek_deneme(tc, page):
     for src in imgs:
         if src and src.startswith("data:image"):
             vesika = src
-            print(f"DEBUG: Vesika bulundu (uzunluk={len(src)})")
             break
 
     ip = await _ip_bul(page)
-    print(f"DEBUG: Sorgu sonrası IP: {ip}")
     return kayitlar, vesika, ip
 
 
 async def sorgula_pw(tc, deneme=2):
-    print(f"DEBUG: sorgula_pw başladı -> tc={tc}")
-    async with async_playwright() as pw:
-        browser = await pw.chromium.launch(
-            headless=HEADLESS,
-            args=[
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-gpu",
-            ],
-        )
-        print(f"DEBUG: Chromium açıldı (headless={HEADLESS})")
-
-        context = await browser.new_context(
-            locale="tr-TR",
-            viewport={"width": 1280, "height": 900},
-        )
-        page = await context.new_page()
+    page = await _page_al()
+    # Zaten paneldeysek tekrar gitme, hızlı kalsın
+    if "lisevesikasorgu" not in (page.url or ""):
         await _git(page, PANEL_URL)
-        print(f"DEBUG: Aktif URL: {page.url}")
-
         await _login_yap(page)
-
-        # Login sonrası yönlendirme bitmiş olmalı, panele git
         if "lisevesikasorgu" not in (page.url or ""):
-            print("DEBUG: Login sonrası panele gidiliyor")
             await _git(page, PANEL_URL)
 
-        print(f"DEBUG: Sorgu öncesi URL: {page.url}")
-
-        son_hata = None
-        for i in range(1, deneme + 1):
-            try:
-                print(f"DEBUG: === DENEME {i}/{deneme} ===")
-                sonuc = await _tek_deneme(tc, page)
-                await browser.close()
-                return sonuc
-            except Exception as e:
-                son_hata = e
-                print(f"DEBUG: Deneme {i} hata: {type(e).__name__}: {e}")
-                print(traceback.format_exc())
-                if i < deneme:
-                    await asyncio.sleep(1.5)
-        await browser.close()
-        raise son_hata
+    son_hata = None
+    for i in range(1, deneme + 1):
+        try:
+            return await _tek_deneme(tc, page)
+        except Exception as e:
+            son_hata = e
+            print(f"DEBUG: Deneme {i} hata: {e}")
+            if i < deneme:
+                await asyncio.sleep(1)
+    raise son_hata
 
 
 @bot.command(name="sorgula")
 @commands.guild_only()
 async def sorgula_cmd(ctx, tc: str = None):
-    print(f"DEBUG: !sorgula -> {ctx.author} tc={tc}")
     member = ctx.author if isinstance(ctx.author, discord.Member) else ctx.guild.get_member(ctx.author.id)
     if not _has_role(member):
         await ctx.send("❌ Yetkiniz yok.")
@@ -270,8 +263,8 @@ async def sorgula_cmd(ctx, tc: str = None):
 
             try:
                 await bekleme.delete()
-            except Exception as e:
-                print(f"DEBUG: bekleme mesajı silinemedi: {e}")
+            except Exception:
+                pass
 
             if files:
                 await ctx.send(embed=embed, files=files)
@@ -281,8 +274,7 @@ async def sorgula_cmd(ctx, tc: str = None):
             print(f"DEBUG: ✅ Sorgu tamamlandı | TC={tc} | IP={ip}")
 
         except Exception as e:
-            tam = traceback.format_exc()
-            print("DEBUG: EXCEPTION:\n" + tam)
+            print("DEBUG: EXCEPTION:\n" + traceback.format_exc())
             try:
                 await bekleme.edit(content=f"❌ Hata: {type(e).__name__}: {e}")
             except Exception as se:
