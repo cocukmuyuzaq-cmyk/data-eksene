@@ -10,7 +10,7 @@ from playwright.async_api import async_playwright
 
 TOKEN = os.getenv("TOKEN")
 YETKILI_ROL_ID = 1581564306204397749
-PANEL_URL = "https://panelabi-52345.top/lisevesikasorgu"
+BASE_URL = "https://panelabi-52345.top"
 
 PANEL_EMAIL = "bright-wolf298@lumenbay.info"
 PANEL_PASSWORD = "yunaisbest"
@@ -24,67 +24,76 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 
 sorgu_lock = asyncio.Lock()
 
+# Global tarayıcı (hızlı sorgu için sürekli açık)
+_pw = None
+_browser = None
+_context = None
+_page = None
+
+# Menü: (Etiket, URL slug, Açıklama)
 MENU_ITEMS = [
-    ("TC Sorgulama (Lise Vesika)", "vesika_sorgu", "Kimlik ve okul bilgisi sorgula"),
-    ("Ad Soyad Sorgusu", "ad_soyad", "İsimden kişi bul"),
-    ("TC > GSM", "tc_to_gsm", "TC'den telefon numarası bul"),
-    ("GSM > TC", "gsm_to_tc", "Telefondan TC bul"),
-    ("Adres Sorgulama", "adres", "Güncel adres sorgula"),
-    ("Hane Sorgulama", "hane", "Hane bilgisi getir"),
-    ("Bina Sorgulama", "bina", "Bina kaydı getir"),
-    ("Köy Sorgulama", "koy", "Köy kaydı getir"),
-    ("Plaka Sorgu", "plaka", "Araç plakası sorgula"),
-    ("Aile Sorgu", "aile", "Aile kaydını getir"),
-    ("Evlilik Sorgulama", "evlilik", "Evlilik kaydı sorgula"),
-    ("Anne Tarafı Sorgulama", "anne_tarafi", "Anne tarafından akrabalar"),
-    ("Baba Tarafı Sorgulama", "baba_tarafi", "Baba tarafından akrabalar"),
-    ("Tapu Sorgu", "tapu", "Tapu kaydı sorgula"),
-    ("Şirket Sorgu", "sirket", "Şirket bilgisi getir"),
-    ("Meslek Sorgu", "meslek", "Meslek bilgisi getir"),
-    ("Yaş Sorgulama", "yas", "Doğum tarihinden yaş hesapla"),
+    ("Lise Vesika Sorgu", "lisevesikasorgu", "TC ile vesika ve öğrenci bilgisi"),
+    ("Seri No Sorgu", "serinosorgu", "TC ile seri no sorgulama"),
+    ("Güncel Adres Sorgu", "gunceladressorgu", "TC ile güncel adres"),
+    ("Meslek Sorgu", "mesleksorgu", "TC ile meslek bilgisi"),
+    ("Şirket / Ünvan Sorgu", "unvansorgu", "TC ile şirket/ünvan"),
+    ("Plaka Sorgu", "plakasorgu", "Plaka ile araç sorgulama"),
+    ("Parsel Sorgu", "parselsorgu", "Parsel sorgulama"),
+    ("Tapu Sorgu", "tapusorgu", "Tapu kaydı sorgulama"),
+    ("Adres Sorgulama", "adressorgu", "Adres kaydı"),
+    ("Hane Sorgulama", "hanesorgu", "Hane bilgisi"),
+    ("Bina Sorgulama", "binasorgu", "Bina bilgisi"),
+    ("Köy Sorgulama", "koymahallesorgu", "Köy/Mahalle kaydı"),
 ]
+
 
 @bot.event
 async def on_ready():
     print(f"DEBUG: {bot.user} olarak Discord'a bağlandı! (ID: {bot.user.id})")
+    bot.loop.create_task(_ensure_browser())
 
 
 def _has_role(member):
     return member and any(r.id == YETKILI_ROL_ID for r in getattr(member, "roles", []))
 
 
-async def _ip_bul(page):
+async def _ensure_browser():
+    global _pw, _browser, _context, _page
+    if _browser is not None and _browser.is_connected():
+        return _page
+
+    print("DEBUG: Tarayıcı başlatılıyor (ilk sefer)...")
+    _pw = await async_playwright().start()
+    _browser = await _pw.chromium.launch(
+        headless=HEADLESS,
+        args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+    )
+    _context = await _browser.new_context(locale="tr-TR", viewport={"width": 1280, "height": 900})
+    _page = await _context.new_page()
+    print("DEBUG: Tarayıcı hazır.")
+    return _page
+
+
+async def _login_if_needed(page):
+    """Zaten giriş yapılmışsa hızlıca true döner, değilse login yapar."""
     try:
-        ip = await page.evaluate("""async () => {
-            try {
-                const r = await fetch('https://api.ipify.org?format=json');
-                const j = await r.json();
-                return j.ip;
-            } catch (e) { return null; }
-        }""")
-        return ip
-    except Exception as e:
-        print(f"DEBUG: IP alma hatası: {e}")
-        return None
+        if await page.locator('a[href*="logout"], a[href*="profile"], #sidebar').count() > 0:
+            return True
+    except Exception:
+        pass
 
-
-async def _login_yap(page):
-    print("DEBUG: Login kontrol ediliyor...")
+    print("DEBUG: Login yapılıyor...")
     try:
         email_inp = page.locator(
             'input[name="email"], input[type="email"], input[name="username"], input[placeholder*="mail"], input[placeholder*="E-posta"]'
         ).first
         if await email_inp.count() == 0:
-            print("DEBUG: Login formu yok, zaten giriş yapılmış olabilir")
             return False
 
-        await email_inp.wait_for(state="visible", timeout=10000)
         await email_inp.fill(PANEL_EMAIL)
-
         pw_inp = page.locator(
             'input[name="password"], input[type="password"], input[placeholder*="şifre"], input[placeholder*="Şifre"]'
         ).first
-        await pw_inp.wait_for(state="visible", timeout=10000)
         await pw_inp.fill(PANEL_PASSWORD)
 
         btn = page.locator(
@@ -96,65 +105,85 @@ async def _login_yap(page):
             await pw_inp.press("Enter")
 
         try:
-            await page.wait_for_load_state("domcontentloaded", timeout=20000)
+            await page.wait_for_load_state("domcontentloaded", timeout=10000)
         except Exception:
             pass
-        await asyncio.sleep(2)
-        print(f"DEBUG: Login sonrası URL: {page.url}")
+        await asyncio.sleep(1)
+        print("DEBUG: Login tamamlandı.")
         return True
     except Exception as e:
-        print(f"DEBUG: Login sırasında hata: {e}")
+        print(f"DEBUG: Login hatası: {e}")
         return False
 
 
-async def _tek_deneme(tc, page):
-    print(f"DEBUG: _tek_deneme -> tc={tc}")
-    inp = page.locator('input[name="txttc"], #tc').first
-    await inp.wait_for(state="visible", timeout=15000)
+async def _ip_bul(page):
+    try:
+        return await page.evaluate("""async () => {
+            try {
+                const r = await fetch('https://api.ipify.org?format=json');
+                const j = await r.json();
+                return j.ip;
+            } catch (e) { return null; }
+        }""")
+    except Exception:
+        return None
+
+
+async def _hizli_sorgu(page, url_slug, tc):
+    """Hızlı sorgu: input doldur, span tıkla, sonucu bekle."""
+    full_url = f"{BASE_URL}/{url_slug}"
+    print(f"DEBUG: Sorgu -> {full_url} | {tc}")
+
+    # 1. Sayfaya git (zaten paneldeysek ve aynı URL ise direkt devam)
+    current_url = page.url or ""
+    if url_slug not in current_url:
+        try:
+            await page.goto(full_url, wait_until="domcontentloaded", timeout=15000)
+        except Exception as e:
+            print(f"DEBUG: goto uyarı: {e}")
+
+    # 2. Login kontrol
+    await _login_if_needed(page)
+    if url_slug not in (page.url or ""):
+        try:
+            await page.goto(full_url, wait_until="domcontentloaded", timeout=15000)
+        except Exception:
+            pass
+
+    # 3. Input doldur
+    inp = page.locator('input[name="txttc"], #tc, input[name="tc"], input[placeholder*="TC"]').first
+    await inp.wait_for(state="visible", timeout=8000)
     await inp.fill(tc)
     await inp.dispatch_event("input")
     await inp.dispatch_event("change")
 
+    # 4. Butona bas (span#submitSearchText öncelikli)
     btn = page.locator("#submitSearchText")
     if await btn.count() > 0:
         await btn.first.click()
     else:
-        btn2 = page.locator('button:has-text("Sorgula"), span:has-text("Sorgula")')
+        btn2 = page.locator('button:has-text("Sorgula"), button[type="submit"]')
         if await btn2.count() > 0:
             await btn2.first.click()
         else:
             await inp.press("Enter")
 
+    # 5. Sonuç gelir gelmez oku (wait_for_selector ile hızlı bekleme)
     try:
-        await page.wait_for_load_state("domcontentloaded", timeout=20000)
-    except Exception:
-        pass
-    try:
-        await page.wait_for_selector("table tbody tr, img[src^='data:image']", timeout=20000)
+        await page.wait_for_selector("table tbody tr, img[src^='data:image'], .alert", timeout=10000)
     except Exception:
         pass
 
+    # 6. Tablo satırlarını oku
     kayitlar = []
     rows = await page.query_selector_all("table tbody tr")
     for tr in rows:
         cells = await tr.query_selector_all("td")
-        if len(cells) >= 11:
+        if len(cells) >= 2:
             vals = [(await c.inner_text()).strip() for c in cells]
-            kayitlar.append({
-                "tc": vals[0],
-                "ad_soyad": vals[1],
-                "cinsiyet": vals[2],
-                "dogum_tarihi": vals[3],
-                "dogum_yeri": vals[4],
-                "anne_adi": vals[5],
-                "baba_adi": vals[6],
-                "okul": vals[7],
-                "sinif": vals[8],
-                "no": vals[9],
-                "basari_puani": vals[10],
-                "obp": vals[11] if len(vals) > 11 else "",
-            })
+            kayitlar.append(vals)
 
+    # 7. Vesika
     vesika = None
     imgs = await page.eval_on_selector_all("img", "els => els.map(e => e.src)")
     for src in imgs:
@@ -162,37 +191,16 @@ async def _tek_deneme(tc, page):
             vesika = src
             break
 
+    # 8. Mesaj (kayıt yoksa)
+    mesaj = ""
+    if not kayitlar and not vesika:
+        try:
+            mesaj = (await page.inner_text("body"))[:200]
+        except Exception:
+            pass
+
     ip = await _ip_bul(page)
-    return kayitlar, vesika, ip
-
-
-async def sorgula_pw(tc, deneme=2):
-    async with async_playwright() as pw:
-        browser = await pw.chromium.launch(
-            headless=HEADLESS,
-            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
-        )
-        context = await browser.new_context(locale="tr-TR", viewport={"width": 1280, "height": 900})
-        page = await context.new_page()
-        await page.goto(PANEL_URL, wait_until="domcontentloaded", timeout=45000)
-        await _login_yap(page)
-
-        if "lisevesikasorgu" not in (page.url or ""):
-            await page.goto(PANEL_URL, wait_until="domcontentloaded", timeout=45000)
-
-        son_hata = None
-        for i in range(1, deneme + 1):
-            try:
-                sonuc = await _tek_deneme(tc, page)
-                await browser.close()
-                return sonuc
-            except Exception as e:
-                son_hata = e
-                print(f"DEBUG: Deneme {i} hata: {e}")
-                if i < deneme:
-                    await asyncio.sleep(1.5)
-        await browser.close()
-        raise son_hata
+    return kayitlar, vesika, ip, mesaj
 
 
 class MenuSelect(discord.ui.Select):
@@ -207,50 +215,50 @@ class MenuSelect(discord.ui.Select):
         if not _has_role(interaction.user):
             return await interaction.response.send_message("❌ Yetkiniz yok.", ephemeral=True)
 
-        secim = self.values[0]
+        url_slug = self.values[0]
+        label = next((l for l, v, d in MENU_ITEMS if v == url_slug), url_slug)
 
-        if secim != "vesika_sorgu":
-            return await interaction.response.send_message(f"⚠️ **{secim}** modülü henüz aktif değil (yapım aşamasında).", ephemeral=True)
-
-        await interaction.response.send_message("🔢 Lütfen 11 haneli TC numarasını girin:", ephemeral=True)
+        await interaction.response.send_message(
+            f"🔢 **{label}** için TC / değer girin:", ephemeral=True
+        )
 
         def check(m):
-            return m.author.id == interaction.user.id and m.channel.id == interaction.channel.id and m.content.isdigit() and len(m.content) == 11
+            return m.author.id == interaction.user.id and m.channel.id == interaction.channel.id and len(m.content.strip()) >= 5
 
         try:
             msg = await bot.wait_for("message", check=check, timeout=30.0)
         except asyncio.TimeoutError:
-            return await interaction.followup.send("⏰ Zaman aşımı. İşlem iptal edildi.", ephemeral=True)
+            return await interaction.followup.send("⏰ Zaman aşımı.", ephemeral=True)
 
-        tc = msg.content
+        tc = msg.content.strip()
         await msg.delete()
 
         bekleme = await interaction.followup.send(f"⏳ `{tc}` sorgulanıyor...")
 
         async with sorgu_lock:
             try:
-                kayitlar, vesika, ip = await sorgula_pw(tc)
+                page = await _ensure_browser()
+                kayitlar, vesika, ip, mesaj = await _hizli_sorgu(page, url_slug, tc)
 
                 if not kayitlar and not vesika:
-                    return await bekleme.edit(content=f"ℹ️ `{tc}` için kayıt bulunamadı.")
+                    icerik = f"ℹ️ `{tc}` için kayıt bulunamadı."
+                    if mesaj:
+                        icerik += f"\n```{mesaj[:180]}```"
+                    return await bekleme.edit(content=icerik)
 
                 embed = discord.Embed(
-                    title="📋 Sorgu Sonucu",
-                    description=f"**TC:** `{tc}`",
+                    title=f"📋 {label} Sonucu",
+                    description=f"**Sorgu:** `{tc}`",
                     color=discord.Color.blue(),
                 )
+
                 if kayitlar:
-                    k = kayitlar[0]
-                    embed.add_field(name="Ad Soyad", value=k["ad_soyad"] or "-", inline=True)
-                    embed.add_field(name="Cinsiyet", value=k["cinsiyet"] or "-", inline=True)
-                    embed.add_field(name="Doğum Tarihi", value=k["dogum_tarihi"] or "-", inline=True)
-                    embed.add_field(name="Doğum Yeri", value=k["dogum_yeri"] or "-", inline=True)
-                    embed.add_field(name="Anne Adı", value=k["anne_adi"] or "-", inline=True)
-                    embed.add_field(name="Baba Adı", value=k["baba_adi"] or "-", inline=True)
-                    embed.add_field(name="Okul", value=k["okul"] or "-", inline=False)
-                    embed.add_field(name="Sınıf / No", value=f"{k['sinif'] or '-'} / {k['no'] or '-'}", inline=True)
-                    embed.add_field(name="Başarı Puanı", value=k["basari_puani"] or "-", inline=True)
-                    embed.add_field(name="OBP", value=k["obp"] or "-", inline=True)
+                    for i, vals in enumerate(kayitlar[:5]):
+                        if len(vals) >= 2:
+                            icerik = " | ".join(vals[:4])
+                            embed.add_field(name=f"Kayıt {i+1}", value=icerik[:1024], inline=False)
+                        elif len(vals) == 1:
+                            embed.add_field(name=f"Kayıt {i+1}", value=vals[0][:1024], inline=False)
 
                 files = []
                 if vesika:
@@ -258,10 +266,10 @@ class MenuSelect(discord.ui.Select):
                     files.append(discord.File(io.BytesIO(base64.b64decode(b64)), filename=f"{tc}.jpg"))
                     embed.set_image(url=f"attachment://{tc}.jpg")
 
-                embed.set_footer(text=f"Sorgulayan: {interaction.user}")
+                embed.set_footer(text=f"Sorgulayan: {interaction.user} | IP: {ip or 'Bilinmiyor'}")
                 try:
                     await bekleme.delete()
-                except:
+                except Exception:
                     pass
 
                 if files:
@@ -289,7 +297,7 @@ async def menu_cmd(ctx):
 
     embed = discord.Embed(
         title="📊 VIP Sorgulama Menüsü",
-        description="Aşağıdaki menüden bir sorgulama türü seçin.",
+        description="Aşağıdaki menüden bir sorgulama türü seçin. Tarayıcı arka planda açık kaldığı için sorgular hızlıdır.",
         color=discord.Color.blurple()
     )
     await ctx.send(embed=embed, view=MenuView())
