@@ -15,6 +15,8 @@ BASE_URL = "https://panelabi-52345.top"
 PANEL_EMAIL = "bright-wolf298@lumenbay.info"
 PANEL_PASSWORD = "yunaisbest"
 
+LOGO_URL = "https://media.discordapp.net/attachments/1584953875029426367/1584954425284366346/image.png?ex=6b2be756&is=6b2a95d6&hm=89b41a3bb1e959aba0fe5d968ff47ba2277ef55e0a6afe51c33d7edf5a057f1b&format=webp&quality=lossless"
+
 HEADLESS = True
 
 intents = discord.Intents.default()
@@ -24,7 +26,7 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 
 sorgu_lock = asyncio.Lock()
 
-# GLOBAL TARAYICI & SEKMELER
+# GLOBAL TARAYICI & SEKMELER (HIZ İÇİN)
 _pw = None
 _browser = None
 _context = None
@@ -187,11 +189,11 @@ def create_premium_embed(tc, kayitlar, vesika, author_name, slug_label):
     if vesika:
         header, b64 = vesika.split(",", 1)
         files.append(discord.File(io.BytesIO(base64.b64decode(b64)), filename=f"{tc}.jpg"))
-        # Yüksek kaliteli resim gösterimi
         embed.set_image(url=f"attachment://{tc}.jpg")
 
-    embed.set_author(name=f"Sorgulayan: {author_name}", icon_url="https://cdn.discordapp.com/embed/avatars/0.png")
-    embed.set_footer(text="Vesika Hub • En Hızlı Sorgu", icon_url="https://panelabi-52345.top/assets/img/favicon.png")
+    # Palyaço (author) kaldırıldı, yerine senin logon thumbnail ve footer'a eklendi
+    embed.set_thumbnail(url=LOGO_URL)
+    embed.set_footer(text="Vesika Hub • En Hızlı Sorgu", icon_url=LOGO_URL)
 
     return embed, files
 
