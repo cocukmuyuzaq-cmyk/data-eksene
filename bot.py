@@ -29,9 +29,7 @@ sorgu_lock = asyncio.Lock()
 _pw = None
 _browser = None
 _context = None
-_tabs = {}  # slug: page
-
-# Sadece ana sekme açılışta hazır; diğerleri ihtiyaç olunca (yedek) açılır
+_tabs = {}
 ANA_SEKME = "lisevesikasorgu"
 
 MENU_ITEMS = [
@@ -69,18 +67,22 @@ async def _hazirla():
     )
     _context = await _browser.new_context(locale="tr-TR", viewport={"width": 1280, "height": 900})
 
-    # Login ol
+    # Login sayfasına git ve login ol
     login_page = await _context.new_page()
-    await login_page.goto(BASE_URL, wait_until="domcontentloaded", timeout=30000)
+    await login_page.goto(f"{BASE_URL}/index.php", wait_until="domcontentloaded", timeout=30000)
     await _login_yap(login_page)
     await login_page.close()
 
-    # Sadece ana sekmeyi açık bırak (yedekler gerektiğinde açılacak)
+    # Ana sekmeyi aç (login sonrası panelde)
     print(f"DEBUG: Ana sekme açılıyor: {ANA_SEKME}")
     p = await _context.new_page()
     await p.goto(f"{BASE_URL}/{ANA_SEKME}", wait_until="domcontentloaded", timeout=30000)
+    # Eğer login sayfasına düştüyse tekrar login dene
+    if "lisevesikasorgu" not in (p.url or ""):
+        await _login_yap(p)
+        await p.goto(f"{BASE_URL}/{ANA_SEKME}", wait_until="domcontentloaded", timeout=30000)
     _tabs[ANA_SEKME] = p
-    print("DEBUG: Ana sekme hazır.")
+    print("DEBUG: Ana sekme hazır:", p.url)
 
 
 async def _sayfa_al(slug):
@@ -88,7 +90,6 @@ async def _sayfa_al(slug):
     if _browser is None or not _browser.is_connected():
         await _hazirla()
 
-    # İstenen sekme yoksa veya kapanmışsa yedek olarak aç
     if slug not in _tabs or _tabs[slug].is_closed():
         print(f"DEBUG: Yedek sekme açılıyor -> {slug}")
         p = await _context.new_page()
@@ -97,33 +98,35 @@ async def _sayfa_al(slug):
 
     page = _tabs[slug]
 
-    # Sekme yanlış URL'e düştüyse (oturum düşmesi / index.php) düzelt
-    if slug not in (page.url or ""):
+    # Sayfa login ekranına düşmüşse (index.php veya login formu varsa) tekrar login ol
+    if slug not in (page.url or "") or await page.locator('input[name="txttc"]').count() == 0:
+        print(f"DEBUG: Sekme login/yanlış sayfada ({page.url}), düzeltiliyor...")
         try:
+            await page.goto(f"{BASE_URL}/index.php", wait_until="domcontentloaded", timeout=20000)
+            await _login_yap(page)
             await page.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=20000)
-            if await page.locator('input[type="password"]').count() > 0:
-                await _login_yap(page)
-                await page.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=20000)
         except Exception as e:
-            print(f"DEBUG: _sayfa_al düzeltme hatası: {e}")
+            print(f"DEBUG: Sekme düzeltme hatası: {e}")
 
     return page
 
 
 async def _login_yap(page):
     try:
-        if await page.locator('a[href*="logout"], a[href*="profile"], #sidebar').count() > 0:
-            return True
-
-        email_inp = page.locator('input[name="email"], input[type="email"], input[name="username"], input[placeholder*="mail"]').first
+        email_inp = page.locator(
+            'input[name="email"], input[type="email"], input[name="username"], input[placeholder*="mail"], input[placeholder*="E-posta"]'
+        ).first
         if await email_inp.count() == 0:
+            print("DEBUG: Login formu yok, zaten giriş yapılmış olabilir")
             return False
 
+        await email_inp.wait_for(state="visible", timeout=10000)
         await email_inp.fill(PANEL_EMAIL)
         pw_inp = page.locator('input[name="password"], input[type="password"]').first
+        await pw_inp.wait_for(state="visible", timeout=10000)
         await pw_inp.fill(PANEL_PASSWORD)
 
-        btn = page.locator('button[type="submit"], button:has-text("Giriş"), button:has-text("Login")').first
+        btn = page.locator('button[type="submit"], input[type="submit"], button:has-text("Giriş"), button:has-text("Login")').first
         if await btn.count() > 0:
             await btn.click()
         else:
@@ -133,7 +136,8 @@ async def _login_yap(page):
             await page.wait_for_load_state("domcontentloaded", timeout=15000)
         except:
             pass
-        await asyncio.sleep(1)
+        await asyncio.sleep(1.5)
+        print(f"DEBUG: Login sonrası URL: {page.url}")
         return True
     except Exception as e:
         print(f"DEBUG: login hatası: {e}")
@@ -143,10 +147,16 @@ async def _login_yap(page):
 async def _hizli_sorgu(tc, slug):
     page = await _sayfa_al(slug)
 
+    # Eğer input yoksa 1 kez daha login dene ve sayfaya dön
     inp = page.locator('input[name="txttc"], #tc').first
-    await inp.wait_for(state="visible", timeout=8000)
+    if await inp.count() == 0 or not await inp.is_visible():
+        print("DEBUG: Input yok, login yenileniyor...")
+        await _login_yap(page)
+        await page.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=20000)
+        inp = page.locator('input[name="txttc"], #tc').first
 
-    # Eski değeri temizle ve yeni TC'yi yaz
+    await inp.wait_for(state="visible", timeout=10000)
+
     await inp.fill("")
     await inp.fill(tc)
     await inp.dispatch_event("input")
@@ -154,17 +164,18 @@ async def _hizli_sorgu(tc, slug):
 
     btn = page.locator("#submitSearchText")
     if await btn.count() > 0:
-        # Sayfa yenilenmesini bekle (eski sonucu okumamak için)
-        async with page.expect_navigation(wait_until="domcontentloaded", timeout=20000):
-            await btn.first.click()
+        await btn.first.click()
     else:
-        async with page.expect_navigation(wait_until="domcontentloaded", timeout=20000):
-            await inp.press("Enter")
+        await inp.press("Enter")
 
-    # Sonuç tablosu veya vesika gelene kadar kısa bekle
+    # Sayfa yenilenmesini bekle
+    try:
+        await page.wait_for_load_state("domcontentloaded", timeout=15000)
+    except:
+        pass
     try:
         await page.wait_for_selector("table tbody tr, img[src^='data:image']", timeout=10000)
-    except Exception:
+    except:
         pass
 
     kayitlar = []
