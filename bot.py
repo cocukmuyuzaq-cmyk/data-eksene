@@ -29,10 +29,10 @@ sorgu_lock = asyncio.Lock()
 _pw = None
 _browser = None
 _context = None
-_tabs = {}
+_tabs = {}  # slug: page
 
-# Açılışta 3 sekme hazır olacak
-ACIK_SEKMELER = ["lisevesikasorgu", "serinosorgu", "gunceladressorgu"]
+# Sadece ana sekme açılışta hazır; diğerleri ihtiyaç olunca (yedek) açılır
+ANA_SEKME = "lisevesikasorgu"
 
 MENU_ITEMS = [
     ("Lise Vesika Sorgu", "lisevesikasorgu", "Vesika ve öğrenci bilgisi"),
@@ -69,19 +69,18 @@ async def _hazirla():
     )
     _context = await _browser.new_context(locale="tr-TR", viewport={"width": 1280, "height": 900})
 
-    # Login
+    # Login ol
     login_page = await _context.new_page()
     await login_page.goto(BASE_URL, wait_until="domcontentloaded", timeout=30000)
     await _login_yap(login_page)
     await login_page.close()
 
-    # Açık kalacak 3 sekme
-    print("DEBUG: 3 sekme açılıyor ve açık bırakılıyor...")
-    for slug in ACIK_SEKMELER:
-        p = await _context.new_page()
-        await p.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=30000)
-        _tabs[slug] = p
-    print("DEBUG: Sekmeler hazır:", list(_tabs.keys()))
+    # Sadece ana sekmeyi açık bırak (yedekler gerektiğinde açılacak)
+    print(f"DEBUG: Ana sekme açılıyor: {ANA_SEKME}")
+    p = await _context.new_page()
+    await p.goto(f"{BASE_URL}/{ANA_SEKME}", wait_until="domcontentloaded", timeout=30000)
+    _tabs[ANA_SEKME] = p
+    print("DEBUG: Ana sekme hazır.")
 
 
 async def _sayfa_al(slug):
@@ -89,14 +88,16 @@ async def _sayfa_al(slug):
     if _browser is None or not _browser.is_connected():
         await _hazirla()
 
+    # İstenen sekme yoksa veya kapanmışsa yedek olarak aç
     if slug not in _tabs or _tabs[slug].is_closed():
+        print(f"DEBUG: Yedek sekme açılıyor -> {slug}")
         p = await _context.new_page()
         await p.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=30000)
         _tabs[slug] = p
 
     page = _tabs[slug]
 
-    # Login oturumu düşmüşse tekrar giriş yap
+    # Sekme yanlış URL'e düştüyse (oturum düşmesi / index.php) düzelt
     if slug not in (page.url or ""):
         try:
             await page.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=20000)
@@ -145,7 +146,7 @@ async def _hizli_sorgu(tc, slug):
     inp = page.locator('input[name="txttc"], #tc').first
     await inp.wait_for(state="visible", timeout=8000)
 
-    # Önceki sorgu sonucunu temizlemek için input'u temizle ve yeniden yaz
+    # Eski değeri temizle ve yeni TC'yi yaz
     await inp.fill("")
     await inp.fill(tc)
     await inp.dispatch_event("input")
@@ -153,7 +154,7 @@ async def _hizli_sorgu(tc, slug):
 
     btn = page.locator("#submitSearchText")
     if await btn.count() > 0:
-        # Tıklama + sayfa yenilenmesini bekle
+        # Sayfa yenilenmesini bekle (eski sonucu okumamak için)
         async with page.expect_navigation(wait_until="domcontentloaded", timeout=20000):
             await btn.first.click()
     else:
@@ -166,7 +167,6 @@ async def _hizli_sorgu(tc, slug):
     except Exception:
         pass
 
-    # Satırları oku
     kayitlar = []
     rows = await page.query_selector_all("table tbody tr")
     for tr in rows:
@@ -283,7 +283,7 @@ async def sorgula_cmd(ctx, tc: str = None):
     async with sorgu_lock:
         bekleme = await ctx.send(f"⏳ `{tc}` sorgulanıyor...")
         try:
-            kayitlar, vesika = await _hizli_sorgu(tc, "lisevesikasorgu")
+            kayitlar, vesika = await _hizli_sorgu(tc, ANA_SEKME)
             if not kayitlar and not vesika:
                 return await bekleme.edit(content=f"ℹ️ `{tc}` için kayıt bulunamadı.")
 
