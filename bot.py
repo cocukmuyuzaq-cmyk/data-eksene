@@ -9,7 +9,7 @@ from discord.ext import commands
 from playwright.async_api import async_playwright
 
 TOKEN = os.getenv("TOKEN")
-YETKILI_ROL_ID = 1584999684269932707
+YETKILI_ROL_ID = 1581564306204397749
 BASE_URL = "https://panelabi-52345.top"
 
 PANEL_EMAIL = "bright-wolf298@lumenbay.info"
@@ -30,6 +30,9 @@ _pw = None
 _browser = None
 _context = None
 _tabs = {}
+
+# Açılışta 3 sekme hazır olacak
+ACIK_SEKMELER = ["lisevesikasorgu", "serinosorgu", "gunceladressorgu"]
 
 MENU_ITEMS = [
     ("Lise Vesika Sorgu", "lisevesikasorgu", "Vesika ve öğrenci bilgisi"),
@@ -66,17 +69,19 @@ async def _hazirla():
     )
     _context = await _browser.new_context(locale="tr-TR", viewport={"width": 1280, "height": 900})
 
+    # Login
     login_page = await _context.new_page()
     await login_page.goto(BASE_URL, wait_until="domcontentloaded", timeout=30000)
     await _login_yap(login_page)
     await login_page.close()
 
-    print("DEBUG: Sorgu sekmeleri açılıyor...")
-    for slug in ["lisevesikasorgu", "serinosorgu", "gunceladressorgu", "plakasorgu"]:
+    # Açık kalacak 3 sekme
+    print("DEBUG: 3 sekme açılıyor ve açık bırakılıyor...")
+    for slug in ACIK_SEKMELER:
         p = await _context.new_page()
         await p.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=30000)
         _tabs[slug] = p
-    print("DEBUG: Tüm sekmeler hazır.")
+    print("DEBUG: Sekmeler hazır:", list(_tabs.keys()))
 
 
 async def _sayfa_al(slug):
@@ -84,89 +89,84 @@ async def _sayfa_al(slug):
     if _browser is None or not _browser.is_connected():
         await _hazirla()
 
-    # Eğer sekme kapanmışsa veya sayfa bozulmuşsa yeniden aç
     if slug not in _tabs or _tabs[slug].is_closed():
         p = await _context.new_page()
         await p.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=30000)
         _tabs[slug] = p
-    
+
     page = _tabs[slug]
-    
-    # URL kontrolü: Eğer login/index.php'ye düşmüşse tekrar panele git
+
+    # Login oturumu düşmüşse tekrar giriş yap
     if slug not in (page.url or ""):
-        print(f"DEBUG: Sekme yanlış URL'de ({page.url}), düzeltiliyor -> {slug}")
         try:
             await page.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=20000)
-            await _login_yap(page)
-            if slug not in (page.url or ""):
+            if await page.locator('input[type="password"]').count() > 0:
+                await _login_yap(page)
                 await page.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=20000)
         except Exception as e:
-            print(f"DEBUG: Sekme düzeltme hatası: {e}")
+            print(f"DEBUG: _sayfa_al düzeltme hatası: {e}")
 
     return page
 
 
 async def _login_yap(page):
     try:
-        # Zaten login miyiz kontrolü (sidebar/logout linki veya profil)
         if await page.locator('a[href*="logout"], a[href*="profile"], #sidebar').count() > 0:
             return True
 
         email_inp = page.locator('input[name="email"], input[type="email"], input[name="username"], input[placeholder*="mail"]').first
         if await email_inp.count() == 0:
             return False
+
         await email_inp.fill(PANEL_EMAIL)
         pw_inp = page.locator('input[name="password"], input[type="password"]').first
         await pw_inp.fill(PANEL_PASSWORD)
-        
+
         btn = page.locator('button[type="submit"], button:has-text("Giriş"), button:has-text("Login")').first
         if await btn.count() > 0:
             await btn.click()
         else:
             await pw_inp.press("Enter")
-            
+
         try:
-            await page.wait_for_load_state("networkidle", timeout=15000)
+            await page.wait_for_load_state("domcontentloaded", timeout=15000)
         except:
             pass
         await asyncio.sleep(1)
         return True
     except Exception as e:
-        print(f"DEBUG: Login hatası: {e}")
+        print(f"DEBUG: login hatası: {e}")
         return False
 
 
 async def _hizli_sorgu(tc, slug):
     page = await _sayfa_al(slug)
 
-    # Eğer input görünmüyorsa muhtemelen login sayfasındayız, tekrar dene
     inp = page.locator('input[name="txttc"], #tc').first
-    try:
-        await inp.wait_for(state="visible", timeout=5000)
-    except Exception:
-        print("DEBUG: Input bulunamadı, login yenileniyor ve tekrar deneniyor...")
-        await page.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=20000)
-        await _login_yap(page)
-        if slug not in (page.url or ""):
-            await page.goto(f"{BASE_URL}/{slug}", wait_until="domcontentloaded", timeout=20000)
-        inp = page.locator('input[name="txttc"], #tc').first
-        await inp.wait_for(state="visible", timeout=8000)
+    await inp.wait_for(state="visible", timeout=8000)
 
+    # Önceki sorgu sonucunu temizlemek için input'u temizle ve yeniden yaz
+    await inp.fill("")
     await inp.fill(tc)
     await inp.dispatch_event("input")
     await inp.dispatch_event("change")
 
     btn = page.locator("#submitSearchText")
     if await btn.count() > 0:
-        await btn.first.click()
+        # Tıklama + sayfa yenilenmesini bekle
+        async with page.expect_navigation(wait_until="domcontentloaded", timeout=20000):
+            await btn.first.click()
     else:
-        await inp.press("Enter")
+        async with page.expect_navigation(wait_until="domcontentloaded", timeout=20000):
+            await inp.press("Enter")
 
+    # Sonuç tablosu veya vesika gelene kadar kısa bekle
     try:
         await page.wait_for_selector("table tbody tr, img[src^='data:image']", timeout=10000)
-    except:
+    except Exception:
         pass
 
+    # Satırları oku
     kayitlar = []
     rows = await page.query_selector_all("table tbody tr")
     for tr in rows:
@@ -181,11 +181,10 @@ async def _hizli_sorgu(tc, slug):
         if src and src.startswith("data:image"):
             vesika = src
             break
-            
+
     return kayitlar, vesika
 
 
-# --- MÜKEMMEL EMBED OLUŞTURUCU ---
 def create_premium_embed(tc, kayitlar, vesika, author_name, slug_label):
     embed = discord.Embed(
         title="✨ Vesika Hub Sorgu Sonucu",
@@ -193,7 +192,7 @@ def create_premium_embed(tc, kayitlar, vesika, author_name, slug_label):
         color=0x9b59b6,
         timestamp=discord.utils.utcnow()
     )
-    
+
     if kayitlar:
         if slug_label == "Lise Vesika Sorgu" and len(kayitlar[0]) >= 11:
             vals = kayitlar[0]
@@ -206,7 +205,7 @@ def create_premium_embed(tc, kayitlar, vesika, author_name, slug_label):
             embed.add_field(name="🏫 Okul", value=f"`{vals[7] or '-'}`", inline=False)
             embed.add_field(name="🏷️ Sınıf / No", value=f"`{vals[8] or '-'} / {vals[9] or '-'}`", inline=True)
             embed.add_field(name="🏆 Başarı Puanı", value=f"`{vals[10] or '-'}`", inline=True)
-            embed.add_field(name="📊 OBP", value=f"`{vals[11] if len(vals)>11 else '-'}`", inline=True)
+            embed.add_field(name="📊 OBP", value=f"`{vals[11] if len(vals) > 11 else '-'}`", inline=True)
         else:
             icerik = ""
             for i, vals in enumerate(kayitlar[:8]):
@@ -224,7 +223,6 @@ def create_premium_embed(tc, kayitlar, vesika, author_name, slug_label):
 
     embed.set_thumbnail(url=LOGO_URL)
     embed.set_footer(text="Vesika Hub • En Hızlı Sorgu", icon_url=LOGO_URL)
-
     return embed, files
 
 
@@ -241,7 +239,9 @@ class MenuSelect(discord.ui.Select):
         label = next((l for l, s, d in MENU_ITEMS if s == slug), slug)
         await interaction.response.send_message(f"🔢 **{label}** için TC girin:", ephemeral=True)
 
-        def check(m): return m.author.id == interaction.user.id and m.channel.id == interaction.channel.id
+        def check(m):
+            return m.author.id == interaction.user.id and m.channel.id == interaction.channel.id
+
         try:
             msg = await bot.wait_for("message", check=check, timeout=30.0)
         except asyncio.TimeoutError:
@@ -249,24 +249,17 @@ class MenuSelect(discord.ui.Select):
 
         tc = msg.content.strip()
         await msg.delete()
-
         bekleme = await interaction.followup.send(f"⏳ `{tc}` sorgulanıyor...")
 
         async with sorgu_lock:
             try:
                 kayitlar, vesika = await _hizli_sorgu(tc, slug)
-
                 if not kayitlar and not vesika:
                     return await bekleme.edit(content=f"ℹ️ `{tc}` için kayıt bulunamadı.")
 
                 embed, files = create_premium_embed(tc, kayitlar, vesika, str(interaction.user), label)
                 await bekleme.delete()
-                
-                if files:
-                    await interaction.followup.send(embed=embed, files=files)
-                else:
-                    await interaction.followup.send(embed=embed)
-
+                await interaction.followup.send(embed=embed, files=files if files else [])
             except Exception as e:
                 print(traceback.format_exc())
                 await bekleme.edit(content=f"❌ Hata: {e}")
@@ -282,8 +275,10 @@ class MenuView(discord.ui.View):
 @commands.guild_only()
 async def sorgula_cmd(ctx, tc: str = None):
     member = ctx.author if isinstance(ctx.author, discord.Member) else ctx.guild.get_member(ctx.author.id)
-    if not _has_role(member): return await ctx.send("❌ Yetkiniz yok.")
-    if not tc or len(tc) < 5: return await ctx.send("❌ Geçerli değer girin.")
+    if not _has_role(member):
+        return await ctx.send("❌ Yetkiniz yok.")
+    if not tc or len(tc) < 5:
+        return await ctx.send("❌ Geçerli değer girin.")
 
     async with sorgu_lock:
         bekleme = await ctx.send(f"⏳ `{tc}` sorgulanıyor...")
@@ -294,11 +289,7 @@ async def sorgula_cmd(ctx, tc: str = None):
 
             embed, files = create_premium_embed(tc, kayitlar, vesika, str(ctx.author), "Lise Vesika Sorgu")
             await bekleme.delete()
-            
-            if files:
-                await ctx.send(embed=embed, files=files)
-            else:
-                await ctx.send(embed=embed)
+            await ctx.send(embed=embed, files=files if files else [])
         except Exception as e:
             await bekleme.edit(content=f"❌ Hata: {e}")
 
@@ -307,7 +298,8 @@ async def sorgula_cmd(ctx, tc: str = None):
 @commands.guild_only()
 async def menu_cmd(ctx):
     member = ctx.author if isinstance(ctx.author, discord.Member) else ctx.guild.get_member(ctx.author.id)
-    if not _has_role(member): return await ctx.send("❌ Yetkiniz yok.")
+    if not _has_role(member):
+        return await ctx.send("❌ Yetkiniz yok.")
     embed = discord.Embed(
         title="🌌 Vesika Hub Menüsü",
         description="Aşağıdaki menüden bir sorgulama türü seçin.",
